@@ -1,0 +1,65 @@
+name: MBIO ESF compiler isolation T4
+on:
+  push:
+    branches: [research/t4-esf-codegen]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  isolate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare compiler and headers
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -f /usr/include/tirpc/rpc/rpc.h ]]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends libtirpc-dev
+          fi
+          gcc --version
+          lscpu
+      - name: Compile all variants with identical options
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 research/probes/generate_esf_codegen.py
+          mkdir -p evidence
+          flags=(-O3 -g -DNDEBUG -DCMAKE_BUILD_SYSTEM -DBYTESWAPPED=1 -fPIC -ffunction-sections -fdata-sections -Isrc -Isrc/mbio -I/usr/include/tirpc)
+          printf '%s\n' "${flags[@]}" > evidence/compiler-flags.txt
+          for src in src/mbio/mb_esf.c src/mbio/mb_swap.c test/mbio/mb_esf_{clone,indexed,hybrid,condfree}.c; do
+            gcc "${flags[@]}" -c "$src" -o "evidence/$(basename "$src" .c).o"
+          done
+          for test in layout free; do
+            g++ "${flags[@]}" -std=c++17 "test/mbio/codegen_$test.cc" evidence/*.o -Wl,--gc-sections -lm -o "evidence/$test"
+          done
+      - name: Inspect compiler output
+        shell: bash
+        run: |
+          set -euo pipefail
+          for spec in 'mb_esf mb_esf_apply' 'mb_esf_clone mb_esf_apply_clone' 'mb_esf_indexed mb_esf_apply_indexed' 'mb_esf_hybrid mb_esf_apply_hybrid' 'mb_esf_condfree mb_esf_apply_condfree'; do
+            read -r obj sym <<< "$spec"
+            nm -S --size-sort "evidence/$obj.o" | grep -E " $sym$"
+            objdump -drSl --disassemble="$sym" "evidence/$obj.o" > "evidence/$sym.asm"
+            echo "SYMBOL $sym"
+            grep -E 'R_X86_64.*(free|malloc)|sub.*%rsp|add.*%rsp' "evidence/$sym.asm" || true
+          done | tee evidence/codegen-summary.txt
+      - name: Repeat balanced native replay timings
+        shell: bash
+        run: |
+          set -euo pipefail
+          for test in layout free; do
+            echo "CONTROL $test"
+            "evidence/$test" | tee "evidence/$test.txt"
+          done
+      - name: Preserve evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: esf-codegen-evidence
+          path: |
+            evidence/*.asm
+            evidence/*.txt
+          if-no-files-found: warn
