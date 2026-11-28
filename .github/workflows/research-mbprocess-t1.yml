@@ -1,0 +1,51 @@
+name: MB-System real sample roll bias T1
+on:
+  push:
+    branches: [research/t1-mbprocess-rollbias]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  real-sample:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install documented dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake gfortran pkg-config libtirpc-dev libnetcdf-dev netcdf-bin libgdal-dev gmt libgmt-dev libproj-dev libfftw3-dev libmotif-dev libglu1-mesa-dev libxt-dev libxext-dev python3-pil
+          dpkg-query -W libtirpc-dev libnetcdf-dev libgdal-dev libgmt-dev libproj-dev libfftw3-dev
+      - name: Build official command-line tools
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DbuildGUIs=OFF -DbuildOpenCV=OFF -DbuildTRN=OFF -DbuildTests=ON
+          cmake --build build --target mbcopy mbset mbprocess mblist mbinfo --parallel 4
+      - name: Test split roll-bias compositional invariant on actual upstream EM122 sample
+        run: |
+          mkdir -p evidence
+          export PATH="$PWD/build/src/utilities:$PATH"
+          src="$PWD/test/utilities/testdata/mb58/0008_20111219_210356_METEOR_EM122.snipped.all"
+          sha256sum "$src" | tee evidence/input.sha256
+          mbcopy -F58/59 -I"$src" -O"$PWD/evidence/base.mb59" >evidence/convert.log 2>&1
+          printf '0 1500\n12000 1500\n' > evidence/constant.svp
+          for case in zero port starboard split; do
+            cp evidence/base.mb59 "evidence/$case.mb59"
+            args=()
+            case "$case" in
+              zero) args=(-PROLLBIAS:0.0);;
+              port) args=(-PROLLBIAS:-0.5);;
+              starboard) args=(-PROLLBIAS:0.5);;
+              split) args=(-PROLLBIASPORT:-0.5 -PROLLBIASSTBD:0.5);;
+            esac
+            mbset -F59 -I"$PWD/evidence/$case.mb59" -PSVPFILE:"$PWD/evidence/constant.svp" -PANGLEMODE:0 "${args[@]}" >"evidence/$case.set.log" 2>&1
+            mbprocess -F59 -I"$PWD/evidence/$case.mb59" -O"$PWD/evidence/$case-out.mb59" -P -V >"evidence/$case.process.log" 2>&1
+            mblist -F59 -I"$PWD/evidence/$case-out.mb59" -MA '-OM#FDz' -Q >"evidence/$case.tsv" 2>"evidence/$case.list.log"
+          done
+          python3 research/probes/rollbias_oracle.py | tee evidence/oracle.log
+      - name: Preserve evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mbprocess-rollbias-t1-evidence
+          path: evidence/
+          if-no-files-found: warn
