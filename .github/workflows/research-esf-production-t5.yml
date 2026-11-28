@@ -1,0 +1,51 @@
+name: MBIO ESF real workload T5
+on:
+  push:
+    branches: [research/t5-esf-production]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  production-replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install documented Linux prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake gfortran pkg-config libtirpc-dev netcdf-bin libnetcdf-dev libgdal-dev gmt libgmt-dev libproj-dev libfftw3-dev libmotif-dev libglu1-mesa-dev libxt-dev libxext-dev python3-pil
+      - name: Configure and build native MB-System tools and comparison libraries
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 research/probes/generate_esf_production.py
+          cat >> test/mbio/CMakeLists.txt <<'EOF'
+          add_library(esf_production_candidate SHARED mb_esf_condfree.c)
+          add_library(esf_production_density SHARED mb_esf_density.c)
+          foreach(lib esf_production_candidate esf_production_density)
+            target_include_directories(${lib} PRIVATE ../../src ../../src/mbio)
+            target_link_libraries(${lib} PRIVATE mbio)
+          endforeach()
+          EOF
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DbuildGUIs=OFF -DbuildOpenCV=OFF -DbuildTRN=OFF -DbuildTests=ON
+          cmake --build build --target mbcopy mbset mbprocess mblist mbgetesf esf_production_candidate esf_production_density --parallel 4
+      - name: Measure actual ESF distribution and native CLI output
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          export PATH="$PWD/build/src/utilities:$PATH"
+          python3 research/probes/esf_production_replay.py 2>&1 | tee evidence/summary.txt
+      - name: Preserve results without redistributing survey archives
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: esf-production-evidence
+          path: |
+            evidence/*.txt
+            evidence/*.log
+            evidence/*.tsv
+            test/mbio/mb_esf_density.c
+            test/mbio/mb_esf_condfree.c
+          if-no-files-found: warn
