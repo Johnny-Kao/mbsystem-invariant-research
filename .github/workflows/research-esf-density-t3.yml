@@ -1,0 +1,47 @@
+name: MBIO ESF density ABC T3
+on:
+  push:
+    branches: [research/t3-esf-density-abc]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install documented Linux build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake gfortran pkg-config libtirpc-dev netcdf-bin libnetcdf-dev libgdal-dev gmt libgmt-dev libproj-dev libfftw3-dev libmotif-dev libglu1-mesa-dev libxt-dev libxext-dev python3-pil
+      - name: Generate isolated ABC variants
+        run: |
+          python3 research/probes/generate_esf_hybrid.py
+          cp research/probes/esf_density_abc.cc test/mbio/esf_density_abc.cc
+          cat >> test/mbio/CMakeLists.txt <<'EOF'
+          add_executable(esf_density_abc esf_density_abc.cc mb_esf_indexed.c mb_esf_hybrid.c)
+          target_compile_features(esf_density_abc PRIVATE cxx_std_17)
+          target_include_directories(esf_density_abc PRIVATE ../../src ../../src/mbio)
+          target_link_libraries(esf_density_abc PRIVATE mbio)
+          EOF
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DbuildGUIs=OFF -DbuildOpenCV=OFF -DbuildTRN=OFF -DbuildTests=ON
+      - name: Build
+        run: cmake --build build --target esf_density_abc --parallel 4
+      - name: Compare ABC and verify replay state
+        shell: bash
+        run: |
+          set -o pipefail
+          lscpu
+          ./build/test/mbio/esf_density_abc | tee esf-density-abc.txt
+      - name: Preserve evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: esf-density-abc-evidence
+          path: |
+            esf-density-abc.txt
+            test/mbio/mb_esf_hybrid.c
+            test/mbio/mb_esf_indexed.c
+            build/CMakeCache.txt
+          if-no-files-found: warn
