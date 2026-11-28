@@ -1,0 +1,43 @@
+name: MBIO science T0
+on:
+  push:
+    branches: [research/t0-mbio-science]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-probes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install documented Linux build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake gfortran pkg-config libtirpc-dev netcdf-bin libnetcdf-dev libgdal-dev gmt libgmt-dev libproj-dev libfftw3-dev libmotif-dev libglu1-mesa-dev libxt-dev libxext-dev python3-pil
+          dpkg-query -W libtirpc-dev libnetcdf-dev libgdal-dev libgmt-dev libproj-dev libfftw3-dev
+      - name: Configure native CMake test targets (research harness only)
+        run: |
+          cp research/probes/mb_science_probe.cc test/mbio/mb_science_probe.cc
+          cat >> test/mbio/CMakeLists.txt <<'EOF'
+          add_executable(mb_science_probe mb_science_probe.cc)
+          target_compile_features(mb_science_probe PRIVATE cxx_std_17)
+          target_include_directories(mb_science_probe PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ../../src)
+          target_link_libraries(mb_science_probe PRIVATE mbio GTest::gmock_main)
+          add_test(NAME mb_science_probe COMMAND mb_science_probe)
+          EOF
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DbuildGUIs=OFF -DbuildOpenCV=OFF -DbuildTRN=OFF -DbuildTests=ON
+      - name: Build native MBIO test and scientific probes
+        run: cmake --build build --target mb_rt_test mb_science_probe --parallel 4
+      - name: Run baseline and independent science oracle
+        run: ctest --test-dir build -R '^(mb_rt_test|mb_science_probe)$' --output-on-failure
+      - name: Preserve test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mbio-science-t0-evidence
+          path: |
+            build/Testing/Temporary/LastTest.log
+            build/Testing/Temporary/LastTestsFailed.log
+            build/CMakeCache.txt
+          if-no-files-found: warn
