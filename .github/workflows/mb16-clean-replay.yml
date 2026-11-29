@@ -1,0 +1,59 @@
+name: MB-16 clean ESF replay research
+on:
+  push:
+    branches: [research/mb16-esf-replay]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-reproduction:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install documented Linux prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake gfortran pkg-config libtirpc-dev netcdf-bin libnetcdf-dev libgdal-dev gmt libgmt-dev libproj-dev libfftw3-dev libmotif-dev libglu1-mesa-dev libxt-dev libxext-dev python3-pil
+      - name: Generate isolated experiment and configure native targets
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          git rev-parse HEAD | tee evidence/head.txt
+          gcc --version > evidence/compiler.txt
+          lscpu > evidence/cpu.txt
+          python3 research/mb16/generate.py
+          cp research/mb16/replay_probe.cc test/mbio/mb16_replay_probe.cc
+          cat >> src/mbio/CMakeLists.txt <<'EOF'
+          target_sources(mbio PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/../../test/mbio/mb_esf_research_clone.c
+            ${CMAKE_CURRENT_SOURCE_DIR}/../../test/mbio/mb_esf_research_candidate.c)
+          EOF
+          cat >> test/mbio/CMakeLists.txt <<'EOF'
+          add_executable(mb16_replay_probe mb16_replay_probe.cc)
+          target_compile_features(mb16_replay_probe PRIVATE cxx_std_17)
+          target_include_directories(mb16_replay_probe PRIVATE ../../src ../../src/mbio)
+          target_link_libraries(mb16_replay_probe PRIVATE mbio)
+          EOF
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DBUILD_SHARED_LIBS=ON -DbuildGUIs=OFF -DbuildOpenCV=OFF -DbuildTRN=OFF -DbuildTests=ON
+      - name: Build native library and tests
+        run: cmake --build build --target mb16_replay_probe mb_rt_test --parallel 4
+      - name: Native regression and complete replay comparison
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./build/test/mbio/mb_rt_test | tee evidence/native-regression.txt
+          ./build/test/mbio/mb16_replay_probe | tee evidence/replay.txt
+      - name: Preserve exact build and results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mb16-clean-evidence
+          path: |
+            evidence/
+            build/compile_commands.json
+            build/CMakeCache.txt
+            test/mbio/mb_esf_research_clone.c
+            test/mbio/mb_esf_research_candidate.c
+          if-no-files-found: warn
